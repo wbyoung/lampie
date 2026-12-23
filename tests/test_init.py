@@ -1,5 +1,6 @@
 """Test component setup."""
 
+import asyncio
 from unittest.mock import patch
 
 from homeassistant.config_entries import ConfigEntryState
@@ -23,6 +24,7 @@ from custom_components.lampie.const import (
     CONF_SWITCH_ENTITIES,
     DOMAIN,
 )
+from custom_components.lampie.types import Integration
 
 from . import add_mock_switch, setup_integration
 
@@ -427,3 +429,75 @@ async def test_create_removed_switch_entity_issue(
         DOMAIN,
         f"switch_entity_removed_{switch.entity_id}",
     )
+
+
+async def test_concurrent_z2m_setup_and_unload(
+    hass: HomeAssistant,
+) -> None:
+    """Test concurrent setup and unload of multiple Z2M config entries."""
+    publish_calls: list[dict[str, object]] = []
+
+    async def handle_publish(call) -> None:
+        await asyncio.sleep(0)
+        publish_calls.append(dict(call.data))
+
+    hass.services.async_register("mqtt", "publish", handle_publish)
+    add_mock_switch(hass, "light.kitchen", integration=Integration.Z2M)
+    assert await async_setup_component(hass, DOMAIN, {}) is True
+
+    doors_open_entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Doors Open",
+        entry_id="mock-doors-open-id",
+        data={
+            CONF_COLOR: "red",
+            CONF_EFFECT: "open_close",
+            CONF_SWITCH_ENTITIES: ["light.kitchen"],
+            CONF_PRIORITY: {
+                "light.kitchen": ["medicine", "doors_open"],
+            },
+        },
+    )
+    medicine_entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Medicine",
+        entry_id="mock-medicine-id",
+        data={
+            CONF_COLOR: "cyan",
+            CONF_EFFECT: "slow_blink",
+            CONF_SWITCH_ENTITIES: ["light.kitchen"],
+            CONF_PRIORITY: {
+                "light.kitchen": ["medicine", "doors_open"],
+            },
+        },
+    )
+    doors_open_entry.add_to_hass(hass)
+    medicine_entry.add_to_hass(hass)
+
+    doors_open_ok, medicine_ok = await asyncio.gather(
+        hass.config_entries.async_setup(doors_open_entry.entry_id),
+        hass.config_entries.async_setup(medicine_entry.entry_id),
+    )
+    await hass.async_block_till_done()
+
+    assert doors_open_ok is True
+    assert medicine_ok is True
+    assert doors_open_entry.state is ConfigEntryState.LOADED
+    assert medicine_entry.state is ConfigEntryState.LOADED
+    assert len(publish_calls) == 1
+    assert hass.data[DOMAIN].switch_info("light.kitchen").priorities == (
+        "medicine",
+        "doors_open",
+    )
+
+    doors_open_unloaded, medicine_unloaded = await asyncio.gather(
+        hass.config_entries.async_unload(doors_open_entry.entry_id),
+        hass.config_entries.async_unload(medicine_entry.entry_id),
+    )
+    await hass.async_block_till_done()
+
+    assert doors_open_unloaded is True
+    assert medicine_unloaded is True
+    assert doors_open_entry.state is ConfigEntryState.NOT_LOADED
+    assert medicine_entry.state is ConfigEntryState.NOT_LOADED
+    assert not hass.data.get(DOMAIN)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from dataclasses import replace
@@ -218,6 +219,7 @@ class LampieOrchestrator:
         super().__init__()
 
         self._hass = hass
+        self._coordinator_lock = asyncio.Lock()
         self._coordinators: dict[Slug, LampieUpdateCoordinator] = {}
         self._notifications: dict[Slug, LampieNotificationInfo] = {}
         self._switches: dict[SwitchId, LampieSwitchInfo] = {}
@@ -232,12 +234,14 @@ class LampieOrchestrator:
         ]
 
     async def add_coordinator(self, coordinator: LampieUpdateCoordinator) -> None:
-        self._coordinators[coordinator.slug] = coordinator
-        await self._update_references()
+        async with self._coordinator_lock:
+            self._coordinators[coordinator.slug] = coordinator
+            await self._update_references()
 
     async def remove_coordinator(self, coordinator: LampieUpdateCoordinator) -> None:
-        self._coordinators.pop(coordinator.slug)
-        await self._update_references()
+        async with self._coordinator_lock:
+            self._coordinators.pop(coordinator.slug)
+            await self._update_references()
 
     async def setup(self) -> None:
         pass
